@@ -1,0 +1,72 @@
+name: TDLib x86_64 experiment
+
+on:
+  push:
+    branches:
+      - experiment/tdlib-1.8.71-x86_64
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  TELEGRAM_PPC_JOBS: "2"
+  TELEGRAM_PPC_TDLIB_VERSION: v1.8.71
+  TELEGRAM_PPC_TOOLCHAIN_IMAGE: ghcr.io/doctashay/darwin-legacy-cross:static-curl-20260622
+
+jobs:
+  build-tdlib:
+    name: Build TDLib 1.8.71 for x86_64 / macOS 10.5+
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Cache TDLib source and build
+        uses: actions/cache@v4
+        with:
+          path: build/tdlib-x86_64
+          key: tdlib-x86_64-v1.8.71-${{ hashFiles('scripts/ci/bootstrap-x86_64-tdlib.sh') }}
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT || github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Pull legacy Darwin toolchain
+        run: docker pull "$TELEGRAM_PPC_TOOLCHAIN_IMAGE"
+
+      - name: Build x86_64 TDLib
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -e TELEGRAM_PPC_JOBS \
+            -e TELEGRAM_PPC_TDLIB_VERSION \
+            "$TELEGRAM_PPC_TOOLCHAIN_IMAGE" \
+            bash -lc '
+              set -euo pipefail
+              cd /work
+              . /opt/darwin-legacy-cross/bin/darwin-legacy-cross-env
+              export TELEGRAM_PPC_BUILD_ROOT=/work/build
+              export TELEGRAM_PPC_DIST_DIR=/work/dist
+              . scripts/ci/use-darwin-legacy-cross-env.sh
+              export TELEGRAM_PPC_CI_ROOT=/work/build/tdlib-x86_64
+              bash scripts/ci/bootstrap-x86_64-tdlib.sh
+              mkdir -p /work/artifacts
+              cp "$TELEGRAM_PPC_CI_ROOT/install/lib/libtdjson.dylib" /work/artifacts/libtdjson-x86_64.dylib
+              "$TELEGRAM_PPC_LIPO" /work/artifacts/libtdjson-x86_64.dylib -verify_arch x86_64
+              "$TELEGRAM_PPC_OTOOL" -L /work/artifacts/libtdjson-x86_64.dylib
+              shasum -a 256 /work/artifacts/libtdjson-x86_64.dylib > /work/artifacts/libtdjson-x86_64.dylib.sha256
+            '
+          sudo chown -R "$USER:$USER" build artifacts
+
+      - name: Upload x86_64 TDLib artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tdlib-x86_64-v1.8.71
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
