@@ -1,0 +1,120 @@
+name: TDLib toolchain preflight
+
+on:
+  push:
+    branches:
+      - experiment/tdlib-1.8.71-x86_64
+    paths:
+      - ".github/workflows/tdlib-toolchain-preflight.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Verify Darwin x86_64 compiler and C++ runtime ABI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PREFLIGHT_ROOT: ${{ runner.temp }}/tdlib-toolchain-preflight
+      PREFLIGHT_JOBS: "2"
+      PREFLIGHT_OSXCROSS_COMMIT: 96ffef4483bae03a11def1d239a2cc7a50a3d34b
+      PREFLIGHT_GCC_COMMIT: 5e090fc0112f86cbcaebb6065ad97ea599868505
+      PREFLIGHT_SDK_URL: https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.5.sdk.tar.xz
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang curl git xz-utils patch autoconf automake \
+            libtool-bin libxml2-dev libssl-dev libzstd-dev libbz2-dev \
+            liblzma-dev uuid-dev libgmp-dev libmpfr-dev libmpc-dev \
+            bison flex texinfo gperf perl python3 zlib1g-dev
+          df -h "$RUNNER_TEMP"
+
+      - name: Build osxcross and install Mac OS X 10.5 SDK
+        run: |
+          set -euxo pipefail
+          bash scripts/ci/bootstrap-osxcross-preflight.sh
+
+      - name: Build GCC 14.2 Darwin x86_64 compiler
+        run: |
+          set -euxo pipefail
+          export PREFLIGHT_ROOT="$RUNNER_TEMP/tdlib-toolchain-preflight"
+          export PREFLIGHT_SDK_ROOT="$PREFLIGHT_ROOT/osxcross-target/SDK/MacOSX10.5.sdk"
+          export PREFLIGHT_X86_64_AS="$PREFLIGHT_ROOT/bin/x86_64-apple-darwin9-as"
+          export PREFLIGHT_X86_64_LD="$PREFLIGHT_ROOT/bin/x86_64-apple-darwin9-ld"
+          bash scripts/ci/bootstrap-gcc14-preflight.sh
+
+      - name: Compile C++17 dylib and verify ABI against Sailplane runtime
+        run: |
+          set -euxo pipefail
+          ROOT="$RUNNER_TEMP/tdlib-toolchain-preflight"
+          SDK="$ROOT/osxcross-target/SDK/MacOSX10.5.sdk"
+          CXX="$ROOT/gcc/x86_64-apple-darwin9/bin/x86_64-apple-darwin9-g++"
+          OTOOL="$ROOT/bin/x86_64-apple-darwin9-otool"
+          LIPO="$ROOT/bin/x86_64-apple-darwin9-lipo"
+          NM="$ROOT/bin/x86_64-apple-darwin9-nm"
+          ART="$ROOT/artifact"
+          mkdir -p "$ART"
+
+          cat > "$ROOT/preflight.cpp" <<'CPP'
+          #include <string>
+          #include <vector>
+          extern "C" int tdlib_toolchain_preflight() {
+            std::vector<std::string> values;
+            values.emplace_back("Snow Leopard");
+            values.emplace_back("TDLib 1.8.71");
+            return static_cast<int>(values.size());
+          }
+          CPP
+
+          "$CXX" -std=c++17 -fno-exceptions -fno-rtti -fPIC \
+            -isysroot "$SDK" -mmacosx-version-min=10.5 \
+            -dynamiclib "$ROOT/preflight.cpp" \
+            -o "$ART/libtoolchain-preflight.dylib"
+
+          LIBSTDCPP="$($CXX -print-file-name=libstdc++.dylib)"
+          LIBGCC="$($CXX -print-file-name=libgcc_s.1.1.dylib)"
+          test -f "$LIBSTDCPP"
+          test -f "$LIBGCC"
+          cp -L "$LIBSTDCPP" "$ART/libstdc++.6.dylib"
+          cp -L "$LIBGCC" "$ART/libgcc_s.1.1.dylib"
+
+          "$LIPO" -verify_arch x86_64 "$ART/libtoolchain-preflight.dylib"
+          "$OTOOL" -L "$ART/libtoolchain-preflight.dylib" | tee "$ART/preflight-loads.txt"
+          "$OTOOL" -l "$ART/libtoolchain-preflight.dylib" | tee "$ART/preflight-load-commands.txt"
+          "$NM" -g "$ART/libtoolchain-preflight.dylib" | grep -Fq _tdlib_toolchain_preflight
+
+          # The Sailplane archive inspected for this experiment bundles GCC 14.2 Darwin r2 runtimes.
+          # These exact compatibility versions must match before we attempt a TDLib build.
+          "$OTOOL" -L "$ART/libstdc++.6.dylib" | tee "$ART/libstdcxx-loads.txt"
+          "$OTOOL" -L "$ART/libgcc_s.1.1.dylib" | tee "$ART/libgcc-loads.txt"
+          grep -Fq 'compatibility version 7.0.0, current version 7.33.0' "$ART/libstdcxx-loads.txt"
+          grep -Fq 'compatibility version 1.0.0, current version 1.1.0' "$ART/libgcc-loads.txt"
+          grep -A4 LC_VERSION_MIN_MACOSX "$ART/preflight-load-commands.txt" | grep -Fq 'version 10.5'
+          grep -Fq 'libstdc++.6.dylib' "$ART/preflight-loads.txt"
+          grep -Fq 'libgcc_s.1.1.dylib' "$ART/preflight-loads.txt"
+
+          {
+            echo "GCC_TARGET=$($CXX -dumpmachine)"
+            echo "GCC_VERSION=$($CXX -dumpversion)"
+            echo "SDK=$SDK"
+            echo "DEPLOYMENT_TARGET=10.5"
+            echo "LIBSTDCPP=$LIBSTDCPP"
+            echo "LIBGCC=$LIBGCC"
+            shasum -a 256 "$ART/libtoolchain-preflight.dylib" "$ART/libstdc++.6.dylib" "$ART/libgcc_s.1.1.dylib"
+          } | tee "$ART/PREFLIGHT-REPORT.txt"
+
+      - name: Upload verified toolchain preflight artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tdlib-toolchain-preflight-x86_64
+          path: ${{ runner.temp }}/tdlib-toolchain-preflight/artifact/
+          if-no-files-found: error
+          retention-days: 14
