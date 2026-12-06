@@ -36,7 +36,7 @@ jobs:
             bison flex texinfo gperf perl python3 zlib1g-dev
           df -h "$RUNNER_TEMP"
 
-            - name: Build osxcross and install Mac OS X 10.5 SDK
+      - name: Build osxcross and install Mac OS X 10.5 SDK
         env:
           PREFLIGHT_ROOT: ${{ runner.temp }}/tdlib-toolchain-preflight
         run: |
