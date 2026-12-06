@@ -17,7 +17,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      PREFLIGHT_ROOT: ${{ runner.temp }}/tdlib-toolchain-preflight
       PREFLIGHT_JOBS: "2"
       PREFLIGHT_OSXCROSS_COMMIT: 96ffef4483bae03a11def1d239a2cc7a50a3d34b
       PREFLIGHT_GCC_COMMIT: 5e090fc0112f86cbcaebb6065ad97ea599868505
@@ -37,7 +36,9 @@ jobs:
             bison flex texinfo gperf perl python3 zlib1g-dev
           df -h "$RUNNER_TEMP"
 
-      - name: Build osxcross and install Mac OS X 10.5 SDK
+            - name: Build osxcross and install Mac OS X 10.5 SDK
+        env:
+          PREFLIGHT_ROOT: ${{ runner.temp }}/tdlib-toolchain-preflight
         run: |
           set -euxo pipefail
           bash scripts/ci/bootstrap-osxcross-preflight.sh
