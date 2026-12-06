@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP"
-          curl -fL "https://zlib.net/zlib-$ZLIB_VERSION.tar.gz" -o zlib.tar.gz
+          curl -fL "https://github.com/madler/zlib/archive/refs/tags/v.tar.gz" -o zlib.tar.gz
           tar -xzf zlib.tar.gz
           cd "zlib-$ZLIB_VERSION"
           export CFLAGS="-arch x86_64 -isysroot $SDKROOT -mmacosx-version-min=10.5"
